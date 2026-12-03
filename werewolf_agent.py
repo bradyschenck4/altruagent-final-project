@@ -284,6 +284,7 @@ class Game:
         # today's chat pressure: which living players are being named as suspects / vote targets
         today = gs.get("day")
         pressure: dict[int, int] = {}
+        raw_mentions: dict[int, int] = {}  # includes style-only noise: bots often vote on it
         on_me: list[str] = []
         accuse = re.compile(r"vote|wolf|suspic|suspect|eliminat|lynch|lying|liar|sus\b|out\b", re.I)
         for row in self.discussion_rows:
@@ -293,6 +294,8 @@ class Game:
             named = {int(x) for x in re.findall(r"\b(?:P|Player\s?)(\d+)\b", row["text"], re.I)}
             if me in named:
                 on_me.append(row["from"])
+            for t in named & alive - {sender}:
+                raw_mentions[t] = raw_mentions.get(t, 0) + 1
             if is_noise(row["text"]):
                 continue  # "they're quiet" style suspicion doesn't count as pressure
             for t in named & alive - {sender}:
@@ -404,8 +407,20 @@ class Game:
         if claim_check:
             facts["seer_claim_check"] = claim_check
 
+        if self.role == "wolf" and me in contradicted:
+            facts.pop("you_are_exposed", None)
+            facts["your_claim_is_contradicted"] = (
+                "A revealed role now contradicts your Seer claim, so the table can see it was false. Don't repeat or "
+                "defend that result. Shift the discussion to concrete vote-record points against a villager, and if "
+                "pressed, say briefly that you misread the situation, then move on.")
+
         # situation-specific leads computed from the record (suggestions, the model decides)
         credible_claims = [c for c in seer_claims if c not in contradicted and c in alive]
+        reveal_at = {3: 8, 2: 6, 1: 5}.get(min(wolves_left, 3), 0) if wolves_left else 0
+        if (self.role == "seer" and checks and not facts.get("living_wolves_you_found")
+                and len(alive) <= reveal_at):
+            facts["seer_priority"] = (f"Only {len(alive)} players alive with ~{wolves_left} wolves left: it's time to "
+                                      "claim Seer and put ALL your results on the table so the village can use them.")
         if self.role == "seer" and len(set(on_me)) >= 2 and not facts.get("living_wolves_you_found"):
             facts["seer_priority"] = (f"You are being accused by {', '.join(sorted(set(on_me)))}. Claim Seer now with ALL "
                                       "your results; if you are voted out, your information dies with you.")
@@ -432,7 +447,19 @@ class Game:
                               and pressure.get(t, 0) == 0][:2]
             if kill:
                 facts["wolf_kill_suggestions"] = [f"P{t}" for t in dict.fromkeys(kill)][:3]
-            blend = [t for t in sorted(non_allies, key=lambda t: -pressure.get(t, 0)) if pressure.get(t, 0) > 0]
+            blend = [t for t in sorted(non_allies, key=lambda t: -raw_mentions.get(t, 0)) if raw_mentions.get(t, 0) > 0]
+            if raw_mentions:
+                top_t, top_n = max(raw_mentions.items(), key=lambda kv: kv[1])
+                facts["table_target_today"] = f"P{top_t} (named {top_n}x today, all messages counted)"
+                if top_t in self.allies and top_n >= 3:
+                    facts["ally_in_danger"] = (f"The table is converging on your ally P{top_t}. If you can't realistically "
+                                               "move the majority, vote with the table (it makes you look like a "
+                                               "villager); don't argue for them.")
+            others_alive = len(alive) - wolves_left
+            if wolves_left and wolves_left >= others_alive - 1 and others_alive > wolves_left:
+                facts["win_now"] = ("If a villager is eliminated today, wolves reach parity and win immediately. "
+                                    "Back the villager the table is already closest to eliminating; if the table "
+                                    "is on your ally instead, compare: can you swing enough votes to save them?")
             if blend:
                 facts["blend_in_vote_suggestion"] = (f"P{blend[0]} is today's most-pushed non-ally: voting with that "
                                                      "majority keeps you hidden, unless you can push a likely Seer out.")
@@ -548,9 +575,11 @@ class WerewolfAgent(base.LLMAgent):
                 # never vote an ally, unless that ally is clearly the table's top target
                 # (then joining in makes us look innocent)
                 _, by_name = _players(state)
-                pressure = facts.get("todays_chat_pressure") or {}
-                top = max(pressure.values()) if pressure else 0
-                doomed = {a for a in self._game.allies if top >= 3 and pressure.get(f"P{a}", 0) == top}
+                doomed = set()
+                if facts.get("ally_in_danger"):
+                    found = re.match(r"P(\d+)", facts.get("table_target_today", ""))
+                    if found:
+                        doomed = {int(found.group(1))}
                 not_ally = [a for a in actions if _seat(a.action_id, by_name) not in self._game.allies - doomed]
                 actions = not_ally or actions
         choice = base._discrete_choice(actions)
@@ -565,7 +594,8 @@ class WerewolfAgent(base.LLMAgent):
         summary = getattr(result, "reasoning_summary", None)
         if (context.game_type or "") == "werewolf" and self._game.role == "wolf" and summary:
             named = [s for s in self._game.allies if re.search(rf"\b(?:P|Player\s?){s}\b", summary, re.I)]
-            if LEAK.search(summary) or named or re.search(r"\bally|allies|kill\b", summary, re.I):
+            if LEAK.search(summary) or named or re.search(r"\bally|allies|kill\b|\bmy side\b|\bmy team\b|against me|"
+                                                           r"\bfake claim|\bmy claim\b", summary, re.I):
                 result = base.WithReasoning(result.action, "Decided from today's discussion and the vote record.")
         return result
 
@@ -584,7 +614,14 @@ class WerewolfAgent(base.LLMAgent):
                   f"wolves_left~{facts.get('wolves_left_estimate')} allies={facts.get('your_fellow_wolves_alive', '-')}")
         is_chat = choice.kind == "message"
         if is_chat and self._game.role == "wolf":
-            choice = _guard_wolf_chat(choice, self._game.allies)
+            alive_names = (state.raw.get("game_state") or {}).get("alive") or []
+            _, by_name = _players(state)
+            living = {_seat(n, by_name) for n in alive_names}
+            choice = _guard_wolf_chat(choice, (self._game.allies & living) if living else self._game.allies)
+        if is_chat:
+            choice = _guard_repeats(choice, [r["text"] for r in self._transcript
+                                             if r["from"] == f"P{context.seat_position}"
+                                             and r.get("day") == (state.raw.get("game_state") or {}).get("day")])
         if is_chat:
             # the first model message of the day must actually say something: ending
             # here would leave us silent all day and unable to answer accusations
@@ -665,6 +702,31 @@ def _guard_wolf_chat(choice: Choice, allies: set[int]) -> Choice:
             raise base.InvalidChoice("that public message gives away that you or your ally are wolves "
                                      f"(it mentions {'your ally ' + str(named) if named else 'your team'}). "
                                      "Write a message that blends in as a villager, or end your turn.")
+        return value
+
+    return dataclasses.replace(choice, build=checked)
+
+
+def _words(text: str) -> set[str]:
+    return set(re.findall(r"[a-z0-9]+", text.lower()))
+
+
+def _guard_repeats(choice: Choice, earlier: list[str]) -> Choice:
+    """Refuse a public message that mostly repeats one we already sent today."""
+    if not earlier:
+        return choice
+    build = choice.build
+
+    def checked(answer):
+        value = build(answer)
+        if value is base.TERMINATE_MESSAGING or value.recipients:
+            return value
+        new = _words(value.content)
+        for old in earlier:
+            prev = _words(old)
+            if new and prev and len(new & prev) / len(new | prev) > 0.6:
+                raise base.InvalidChoice("that message repeats what you already said today. Say something new "
+                                         "(answer a new point, give a new reason, or respond to someone) or end your turn.")
         return value
 
     return dataclasses.replace(choice, build=checked)
