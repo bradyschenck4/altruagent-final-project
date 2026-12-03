@@ -5,9 +5,9 @@ from itertools import combinations
 from statistics import mean
 
 from agent.pokemon_damage import estimate_stat, normalize
-from agent.pokemon_damage_v8 import estimate_damage
+from agent.pokemon_damage_v9 import estimate_damage, known_ability
 
-from agent.pokemon_turn import (
+from agent.pokemon_turn_v9 import (
     get_move,
     effective_speed
 )
@@ -163,7 +163,11 @@ def proxy_moves(pokemon, cards):
 # 5. ESTIMATE INDIVIDUAL ATTACK ADVANTAGE
 # ==================================================
 
-def best_attack(attacker, defender, cards):
+def best_attack(
+    attacker, defender, cards, observation=None, own=True
+):
+
+    observation = observation or {}
 
     moves = attacking_moves(attacker)
 
@@ -173,11 +177,11 @@ def best_attack(attacker, defender, cards):
     best = None
 
     attacker_speed = effective_speed(
-        attacker, {}, cards, True
+        attacker, observation, cards, own
     ) or 0
 
     defender_speed = effective_speed(
-        defender, {}, cards, False
+        defender, observation, cards, not own
     ) or 0
 
     for move in moves:
@@ -209,7 +213,7 @@ def best_attack(attacker, defender, cards):
             move,
             attacker,
             defender,
-            {},
+            observation,
             cards,
             spread=spread,
             include_pmf=True
@@ -524,10 +528,8 @@ def rank_lineups(observation, prompt, cards):
 
             (
                 enemies,
-                lead_matchup(
-                    leads,
-                    enemies,
-                    matrix
+                contextual_lead_matchup(
+                    leads, enemies, profiles, cards
                 )
             )
 
@@ -637,4 +639,161 @@ def rank_lineups(observation, prompt, cards):
         rankings,
         key=lambda x: x["score"],
         reverse=True
+    )
+
+
+
+# ==================================================
+# 12. CONTEXTUAL LEAD MATCHUPS
+# ==================================================
+
+def contextual_lead_matchup(
+    leads, enemies, profiles, cards
+):
+
+    # Build a hypothetical four-Pokemon opening board.
+
+    board = {
+        p: {
+            **profiles[p],
+            "boosts": dict(
+                profiles[p].get("boosts") or {}
+            ),
+            "ability": known_ability(profiles[p], cards)
+        }
+
+        for p in (*leads, *enemies)
+    }
+
+    # Simulate entry Intimidate.
+
+    for group, opposing in (
+        (leads, enemies),
+        (enemies, leads)
+    ):
+
+        n = sum(
+            board[p]["ability"] == "intimidate"
+            for p in opposing
+        )
+
+        if not n:
+            continue
+
+        for p in group:
+
+            target = board[p]
+            ability = target["ability"]
+
+            if (
+                ability in {
+                    "clearbody",
+                    "whitesmoke",
+                    "fullmetalbody",
+                    "innerfocus",
+                    "oblivious",
+                    "owntempo",
+                    "scrappy",
+                    "hypercutter"
+                }
+                or normalize(target.get("item")) == "clearamulet"
+            ):
+                continue
+
+            if ability in {
+                "contrary",
+                "guarddog",
+                "defiant"
+            }:
+
+                target["boosts"]["atk"] = min(6, n)
+
+            else:
+
+                target["boosts"]["atk"] = max(-6, -n)
+
+                if ability == "competitive":
+                    target["boosts"]["spa"] = min(6, 2 * n)
+
+    # Weather-setting abilities.
+
+    weather_map = {
+        "drizzle": "raindance",
+        "drought": "sunnyday",
+        "sandstream": "sandstorm",
+        "snowwarning": "snow"
+    }
+
+    terrain_map = {
+        "electricsurge": "electricterrain",
+        "grassysurge": "grassyterrain",
+        "psychicsurge": "psychicterrain",
+        "mistysurge": "mistyterrain"
+    }
+
+    weather = {
+        weather_map[p["ability"]]
+        for p in board.values()
+        if p["ability"] in weather_map
+    }
+
+    terrain = {
+        terrain_map[p["ability"]]
+        for p in board.values()
+        if p["ability"] in terrain_map
+    }
+
+    # If setters conflict, do not assume which wins.
+
+    observation = {
+        "active_pokemon": [
+            board[p] for p in leads
+        ],
+
+        "opponent_active_pokemon": [
+            board[p] for p in enemies
+        ],
+
+        "weather": (
+            next(iter(weather))
+            if len(weather) == 1
+            else []
+        ),
+
+        "fields": (
+            list(terrain)
+            if len(terrain) == 1
+            else []
+        )
+    }
+
+    # Calculate all eight directed attack matchups
+    # using the entire opening battlefield.
+
+    matrix = {}
+
+    for a in leads:
+
+        for b in enemies:
+
+            matrix[a, b] = best_attack(
+                board[a],
+                board[b],
+                cards,
+                observation,
+                True
+            )
+
+            matrix[b, a] = best_attack(
+                board[b],
+                board[a],
+                cards,
+                observation,
+                False
+            )
+
+    return lead_matchup(
+        leads,
+        enemies,
+        matrix
     )

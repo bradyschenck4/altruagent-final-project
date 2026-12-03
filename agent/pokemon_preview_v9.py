@@ -1,5 +1,6 @@
 
 from dataclasses import replace
+from time import perf_counter
 
 from dotenv import load_dotenv
 
@@ -30,7 +31,7 @@ They consider:
 - Full roster coverage.
 - Reserve Pokemon as alternative matchups.
 
-Prioritize the V6 lineup rankings over the
+Prioritize the V9 lineup rankings over the
 older V2 type-only rankings.
 
 A negative worst matchup advantage means the
@@ -73,10 +74,17 @@ class PokemonAgentV6(PokemonAgentV3):
             state.raw.get("observation") or {}
         )
 
+        started = perf_counter()
         rankings = rank_lineups(
             observation,
             choice.prompt,
             self.cards
+        )
+
+        print(
+            f"[V9 LINEUP] Computation: "
+            f"{perf_counter() - started:.3f} seconds",
+            flush=True
         )
 
         if not rankings:

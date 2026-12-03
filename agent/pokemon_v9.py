@@ -5,7 +5,7 @@ from examples.llm_agent import STRUCTURED_ADAPTERS
 from examples.llm.providers import provider_from_env
 
 from agent.pokemon_selection_v9 import PokemonAgentV7
-from agent.pokemon_battle_v8 import v8_doubles_choice
+from agent.pokemon_battle_v9 import v9_doubles_choice
 
 
 def create_agent():
@@ -18,7 +18,7 @@ def create_agent():
 
     def adapter(action, state):
 
-        return v8_doubles_choice(
+        return v9_doubles_choice(
             action,
             state,
             cards

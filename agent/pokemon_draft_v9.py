@@ -17,7 +17,7 @@ from agent.pokemon_lineup_v9 import (
     attacking_moves
 )
 
-from agent.pokemon_turn import effective_speed
+from agent.pokemon_turn_v9 import effective_speed
 
 
 # ==================================================
