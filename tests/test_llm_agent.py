@@ -527,15 +527,17 @@ def test_werewolf_discussion_round_is_bounded_and_ends():
     provider = FakeProvider(
         {"decision": "send", "message": "one", "recipient": None},
         {"decision": "send", "message": "two", "recipient": None},
+        {"decision": "send", "message": "three", "recipient": None},
+        {"decision": "send", "message": "four", "recipient": None},
     )
     agent = _agent(provider)
     state = _ww(phase="messaging", version=5)
 
-    replies = [agent.choose_message(state, WEREWOLF) for _ in range(4)]
+    replies = [agent.choose_message(state, WEREWOLF) for _ in range(6)]
 
-    assert [r.content for r in replies[:2]] == ["one", "two"]
-    assert replies[2] is TERMINATE_MESSAGING and replies[3] is TERMINATE_MESSAGING
-    assert agent.message_calls == llm_agent.MESSAGE_REQUESTS_PER_ROUND == 2
+    assert [r.content for r in replies[:4]] == ["one", "two", "three", "four"]
+    assert replies[4] is TERMINATE_MESSAGING and replies[5] is TERMINATE_MESSAGING
+    assert agent.message_calls == llm_agent.MESSAGE_REQUESTS_PER_ROUND == 4
 
 
 def test_werewolf_model_ending_the_round_stops_further_message_calls_until_next_round():
