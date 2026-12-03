@@ -97,12 +97,12 @@ REALTIME_PLAYERS: dict[str, Callable[..., Any]] = {
 TEAM_GAMES = frozenset({hok.GAME_TYPE})
 
 MAX_ATTEMPTS = 2  # the first answer plus one retry with the validation error
-MESSAGE_REQUESTS_PER_ROUND = 2  # model calls per discussion round before auto-ending it
+MESSAGE_REQUESTS_PER_ROUND = 4  # model calls per discussion round before auto-ending it
 STATE_CHAR_LIMIT = 16_000
 REASONING_CHAR_LIMIT = 280
 MESSAGE_WORD_LIMIT = 40
 MESSAGE_CHAR_LIMIT = 280
-TRANSCRIPT_LIMIT = 30
+TRANSCRIPT_LIMIT = 150
 
 # Pokémon's clocks: 55 s per battle decision and 90 s at Team Preview
 # (Showdown's VGC timer; the platform plays a move for you at about 50 s),
